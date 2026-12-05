@@ -2,9 +2,11 @@ package api
 
 import (
 	"fmt"
+	"mqttserver/events"
 	"mqttserver/mqtt"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -15,8 +17,15 @@ var BASIC_AUTH_USER string
 var BASIC_AUTH_PASSWORD string
 
 type MessageData struct {
-	TopicName string  `json:"topic"`
-	Message   string  `json:"message"`
+	TopicName string `json:"topic"`
+	Message   string `json:"message"`
+}
+
+type ReplayRequest struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Topic string `json:"topic"`
+	Limit int    `json:"limit"`
 }
 
 func readEnvs() {
@@ -44,14 +53,14 @@ func readEnvs() {
 
 // getClients responds with the list of all clients as JSON.
 func getClients(c *gin.Context) {
-    c.IndentedJSON(http.StatusOK, mqtt.SystemInfoData)
+	c.IndentedJSON(http.StatusOK, mqtt.SystemInfoData)
 }
 
 // publishMqtt publish to the provided mqtt topic with given data
 func publishMqtt(publishQueue chan map[string]string) func(c *gin.Context) {
-	return func (c *gin.Context) {
+	return func(c *gin.Context) {
 		var messageData MessageData
-    	c.BindJSON(&messageData)
+		c.BindJSON(&messageData)
 		mqttData := make(map[string]string)
 		mqttData["topicName"] = messageData.TopicName
 		mqttData["message"] = messageData.Message
@@ -60,16 +69,75 @@ func publishMqtt(publishQueue chan map[string]string) func(c *gin.Context) {
 	}
 }
 
+func eventQuery(fromRaw string, toRaw string, topic string, limit int, defaultLimit int) (events.Query, error) {
+	query := events.Query{Topic: topic, Limit: limit, DefaultMax: defaultLimit}
+	if fromRaw != "" {
+		from, err := time.Parse(time.RFC3339, fromRaw)
+		if err != nil {
+			return query, fmt.Errorf("from must be RFC3339")
+		}
+		query.From = &from
+	}
+	if toRaw != "" {
+		to, err := time.Parse(time.RFC3339, toRaw)
+		if err != nil {
+			return query, fmt.Errorf("to must be RFC3339")
+		}
+		query.To = &to
+	}
+	return query, nil
+}
+
+func listEvents(c *gin.Context) {
+	limit, err := events.ParseLimit(c.Query("limit"), 100)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	query, err := eventQuery(c.Query("from"), c.Query("to"), c.Query("topic"), limit, 100)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	rows, err := mqtt.ListEvents(query)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, rows)
+}
+
+func replayEvents(c *gin.Context) {
+	var request ReplayRequest
+	if err := c.BindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	query, err := eventQuery(request.From, request.To, request.Topic, request.Limit, 1000)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	queued, err := mqtt.Replay(query)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"queued": queued})
+}
+
 func StartServer(finished chan bool, publishQueue chan map[string]string) {
 	readEnvs()
-    router := gin.Default()
+	router := gin.Default()
 
 	authorized := router.Group("/", gin.BasicAuth(gin.Accounts{
-        BASIC_AUTH_USER: BASIC_AUTH_PASSWORD,
-    }))
+		BASIC_AUTH_USER: BASIC_AUTH_PASSWORD,
+	}))
 
-    authorized.GET("/clients", getClients)
+	authorized.GET("/clients", getClients)
 	authorized.POST("/publish/", publishMqtt(publishQueue))
+	authorized.GET("/events", listEvents)
+	authorized.POST("/replay", replayEvents)
 
 	authorized.StaticFile("/dashboard-config", "./static/dashboard-config/config.json")
 	authorized.StaticFS("/lib", http.Dir("./static/lib"))
@@ -77,6 +145,6 @@ func StartServer(finished chan bool, publishQueue chan map[string]string) {
 	authorized.StaticFS("/img", http.Dir("./static/img"))
 	authorized.StaticFile("/", "./static/index.html")
 
-    router.Run(fmt.Sprintf("%v:%v", API_HOST, API_PORT))
+	router.Run(fmt.Sprintf("%v:%v", API_HOST, API_PORT))
 	finished <- true
 }

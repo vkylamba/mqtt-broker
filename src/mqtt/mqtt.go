@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"mqttserver/events"
 )
 
 var MQTT_HOST string
@@ -73,11 +75,124 @@ type BekenCollectorType struct {
 var SystemInfoData SystemInfoType
 var BekenCollector BekenCollectorType
 
+var (
+	eventStore   *events.Store
+	eventInserts chan events.Event
+	mqttClient   mqtt.Client
+	replaySkips  = struct {
+		sync.Mutex
+		counts map[string]int
+	}{counts: map[string]int{}}
+)
+
+func replayKey(topic string, payload string) string {
+	return topic + "\x00" + payload
+}
+
+func markReplaySkip(topic string, payload string) {
+	replaySkips.Lock()
+	replaySkips.counts[replayKey(topic, payload)]++
+	replaySkips.Unlock()
+}
+
+func takeReplaySkip(topic string, payload string) bool {
+	key := replayKey(topic, payload)
+	replaySkips.Lock()
+	defer replaySkips.Unlock()
+	count := replaySkips.counts[key]
+	if count == 0 {
+		return false
+	}
+	if count == 1 {
+		delete(replaySkips.counts, key)
+	} else {
+		replaySkips.counts[key] = count - 1
+	}
+	return true
+}
+
+func shouldStore(topic string) bool {
+	if strings.HasPrefix(topic, "$") {
+		return false
+	}
+	if topic == CLIENT_HEARTBEAT_TOPIC || topic == CLIENT_COMMAND_TOPIC {
+		return false
+	}
+	return true
+}
+
+func persistEvent(msg mqtt.Message) {
+	if eventStore == nil || eventInserts == nil {
+		return
+	}
+	topic := msg.Topic()
+	payload := string(msg.Payload())
+	if !shouldStore(topic) || takeReplaySkip(topic, payload) {
+		return
+	}
+	select {
+	case eventInserts <- events.Event{
+		Topic:    topic,
+		Payload:  payload,
+		QoS:      msg.Qos(),
+		Retained: msg.Retained(),
+	}:
+	default:
+		log.Printf("event insert queue full, dropping %s", topic)
+	}
+}
+
+func runEventWriter() {
+	for event := range eventInserts {
+		if err := eventStore.Insert(event); err != nil {
+			log.Printf("persist event %s: %v", event.Topic, err)
+		}
+	}
+}
+
+func Replay(query events.Query) (int, error) {
+	if eventStore == nil {
+		return 0, errors.New("postgres event store is not configured")
+	}
+	client := mqttClient
+	if client == nil || !client.IsConnected() {
+		return 0, errors.New("mqtt client is not connected")
+	}
+	rows, err := eventStore.List(query)
+	if err != nil {
+		return 0, err
+	}
+	go publishReplay(client, rows)
+	return len(rows), nil
+}
+
+func publishReplay(client mqtt.Client, rows []events.Event) {
+	for _, row := range rows {
+		markReplaySkip(row.Topic, row.Payload)
+		token := client.Publish(row.Topic, row.QoS, row.Retained, row.Payload)
+		token.Wait()
+		if token.Error() != nil {
+			takeReplaySkip(row.Topic, row.Payload)
+			log.Printf("replay %s: %v", row.Topic, token.Error())
+			continue
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func ListEvents(query events.Query) ([]events.Event, error) {
+	if eventStore == nil {
+		return nil, errors.New("postgres event store is not configured")
+	}
+	return eventStore.List(query)
+}
+
 var messagePubHandler mqtt.MessageHandler = func(client mqtt.Client, msg mqtt.Message) {
 	messageTopic := msg.Topic()
 	messagePayload := msg.Payload()
 
 	fmt.Printf("Received message: %s from topic: %s\n", messagePayload, messageTopic)
+	persistEvent(msg)
 
 	if messageTopic == CLIENT_COUNT_TOPIC {
 		SystemInfoData.NumberOfClients, _ = strconv.Atoi(string(messagePayload))
@@ -250,6 +365,17 @@ func StartMqtt(finished chan bool, publishQueue chan map[string]string) {
 
 	readEnvs()
 
+	store, err := events.OpenFromEnv()
+	if errors.Is(err, events.ErrNotConfigured) {
+		log.Println("POSTGRES_HOST is unset; MQTT events will not be stored or replayed")
+	} else if err != nil {
+		log.Fatalf("postgres: %v", err)
+	} else {
+		eventStore = store
+		eventInserts = make(chan events.Event, 1024)
+		go runEventWriter()
+	}
+
 	port, err := strconv.Atoi(MQTT_PORT)
 	if err != nil {
 		port = 9024
@@ -283,6 +409,7 @@ func StartMqtt(finished chan bool, publishQueue chan map[string]string) {
 	if token := client.Connect(); token.Wait() && token.Error() != nil {
 		panic(token.Error())
 	}
+	mqttClient = client
 
 	opts.TLSConfig.InsecureSkipVerify = true
 
