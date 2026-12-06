@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>MQTT</title>
+	<style>
+		:root {
+			color-scheme: dark;
+			--bg: #10141a;
+			--surface: #181e27;
+			--surface-2: #212a36;
+			--line: #2d3a4a;
+			--text: #e8eef6;
+			--muted: #93a1b5;
+			--accent: #7dd3c0;
+			--accent-ink: #10221e;
+			--warn: #f0c08a;
+			--danger: #f0a3a3;
+			--ok: #b7e0a8;
+		}
+		* { box-sizing: border-box; }
+		body {
+			margin: 0;
+			min-height: 100vh;
+			background: var(--bg);
+			color: var(--text);
+			font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+		}
+		header {
+			display: flex;
+			justify-content: space-between;
+			gap: 16px;
+			align-items: flex-end;
+			padding: 22px 24px 16px;
+			border-bottom: 1px solid var(--line);
+		}
+		h1 { margin: 0; font-size: 22px; letter-spacing: 0.01em; }
+		h2 { margin: 0 0 12px; font-size: 15px; font-weight: 650; }
+		a { color: var(--accent); }
+		.sub { margin: 4px 0 0; color: var(--muted); }
+		.stats { display: flex; gap: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+		.stats strong { color: var(--text); font-weight: 650; }
+		main {
+			display: grid;
+			grid-template-columns: 300px minmax(0, 1fr);
+			gap: 16px;
+			padding: 16px 24px 28px;
+		}
+		.panel {
+			background: var(--surface);
+			border: 1px solid var(--line);
+			border-radius: 12px;
+			padding: 14px;
+			min-width: 0;
+		}
+		.span-2 { grid-column: 1 / -1; }
+		.tools {
+			grid-column: 1 / -1;
+			display: grid;
+			grid-template-columns: 1.3fr 0.7fr;
+			gap: 16px;
+		}
+		label { display: block; margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+		input, textarea, button {
+			font: inherit;
+			color: var(--text);
+		}
+		input, textarea {
+			width: 100%;
+			margin-top: 4px;
+			padding: 8px 10px;
+			background: var(--bg);
+			border: 1px solid var(--line);
+			border-radius: 8px;
+		}
+		textarea { min-height: 88px; resize: vertical; }
+		.row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+		.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+		button {
+			border: 0;
+			border-radius: 8px;
+			padding: 8px 12px;
+			background: var(--accent);
+			color: var(--accent-ink);
+			font-weight: 650;
+			cursor: pointer;
+		}
+		button.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }
+		button:disabled { opacity: 0.55; cursor: default; }
+		.search { margin-bottom: 10px; }
+		.device {
+			width: 100%;
+			text-align: left;
+			background: transparent;
+			color: var(--text);
+			border: 1px solid transparent;
+			border-radius: 10px;
+			padding: 10px;
+			margin-bottom: 6px;
+			font-weight: 500;
+		}
+		.device:hover, .device.selected { background: var(--surface-2); border-color: var(--line); }
+		.device small { display: block; color: var(--muted); font-weight: 450; }
+		.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+		.chip {
+			border-radius: 999px;
+			padding: 2px 8px;
+			background: #243244;
+			color: var(--muted);
+			font-size: 12px;
+		}
+		pre {
+			margin: 0;
+			padding: 12px;
+			overflow: auto;
+			background: var(--bg);
+			border-radius: 8px;
+			border: 1px solid var(--line);
+			font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+			white-space: pre-wrap;
+			word-break: break-word;
+		}
+		.topic-block { margin-bottom: 12px; }
+		.topic-block h3 { margin: 0 0 6px; font-size: 13px; color: var(--accent); }
+		table { width: 100%; border-collapse: collapse; font-size: 13px; }
+		th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+		th { color: var(--muted); font-weight: 600; }
+		.status { min-height: 1.2em; margin: 0 0 8px; color: var(--muted); }
+		.status.error { color: var(--danger); }
+		.status.ok { color: var(--ok); }
+		.empty { color: var(--muted); margin: 8px 0; }
+		@media (max-width: 860px) {
+			header, main { padding-left: 14px; padding-right: 14px; }
+			main, .tools, .row { grid-template-columns: 1fr; }
+			.stats { flex-wrap: wrap; }
+		}
+	</style>
+</head>
+<body>
+	<header>
+		<div>
+			<h1>MQTT</h1>
+			<p class="sub">Connected devices, latest payloads, and replay.</p>
+		</div>
+		<div class="stats">
+			<div><strong id="client-count">—</strong> clients</div>
+			<div><strong id="device-count">—</strong> devices</div>
+			<div>updated <strong id="updated">—</strong></div>
+		</div>
+	</header>
+	<main>
+		<section class="panel">
+			<h2>Devices</h2>
+			<input id="device-filter" class="search" type="search" placeholder="Filter by group or name" aria-label="Filter devices">
+			<div id="device-list"></div>
+		</section>
+		<section class="panel">
+			<h2 id="detail-title">Latest data</h2>
+			<div id="detail"><p class="empty">Select a device.</p></div>
+		</section>
+		<div class="tools">
+			<section class="panel">
+				<h2>Replay</h2>
+				<p id="replay-status" class="status" role="status"></p>
+				<div class="row">
+					<label>From<input id="from" type="datetime-local"></label>
+					<label>To<input id="to" type="datetime-local"></label>
+				</div>
+				<div class="row">
+					<label>Topic filter<input id="topic" type="text" value="#" spellcheck="false"></label>
+					<label>Limit<input id="limit" type="number" min="1" max="10000" value="100"></label>
+				</div>
+				<div class="actions">
+					<button id="replay-btn" type="button">Replay</button>
+					<button id="load-btn" class="secondary" type="button">Load stored events</button>
+				</div>
+				<div id="events"></div>
+			</section>
+			<section class="panel">
+				<h2>Publish</h2>
+				<p id="publish-status" class="status" role="status"></p>
+				<label>Topic<input id="publish-topic" type="text" spellcheck="false" placeholder="/group/devices/device/cmd-req"></label>
+				<label>Message<textarea id="publish-message" spellcheck="false" placeholder='{"command":"status"}'></textarea></label>
+				<div class="actions">
+					<button id="publish-btn" type="button">Publish</button>
+				</div>
+			</section>
+		</div>
+	</main>
+	<script>
+		const state = { devices: {}, selected: "", deviceRenderKey: "", detailRenderKey: "" };
+
+		function $(id) { return document.getElementById(id); }
+
+		async function api(path, options) {
+			const response = await fetch(path, options);
+			const text = await response.text();
+			let body = text;
+			try { body = text ? JSON.parse(text) : null; } catch (err) { /* plain text */ }
+			if (!response.ok) {
+				const message = body && body.error ? body.error : (text || response.statusText);
+				throw new Error(message);
+			}
+			return body;
+		}
+
+		function localInputValue(date) {
+			const pad = (n) => String(n).padStart(2, "0");
+			return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+				+ "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+		}
+
+		function toRfc3339(value) {
+			if (!value) return "";
+			const date = new Date(value);
+			if (Number.isNaN(date.getTime())) return "";
+			return date.toISOString();
+		}
+
+		function formatTime(value) {
+			if (!value) return "—";
+			const date = new Date(value);
+			if (Number.isNaN(date.getTime()) || date.getFullYear() < 2000) return "—";
+			return date.toLocaleString();
+		}
+
+		function queryBody() {
+			return {
+				from: toRfc3339($("from").value),
+				to: toRfc3339($("to").value),
+				topic: $("topic").value.trim(),
+				limit: Number($("limit").value) || 100
+			};
+		}
+
+		function setStatus(id, message, kind) {
+			const node = $(id);
+			node.textContent = message || "";
+			node.className = "status" + (kind ? " " + kind : "");
+		}
+
+		function renderDevices() {
+			const filter = $("device-filter").value.trim().toLowerCase();
+			const renderKey = filter + "\n" + state.selected + "\n" + JSON.stringify(state.devices);
+			if (renderKey === state.deviceRenderKey) return;
+			state.deviceRenderKey = renderKey;
+			const entries = Object.entries(state.devices || {}).filter(function (entry) {
+				const device = entry[1] || {};
+				const haystack = (entry[0] + " " + (device.group || "") + " " + (device.name || "")).toLowerCase();
+				return haystack.indexOf(filter) !== -1;
+			});
+			entries.sort(function (a, b) {
+				return new Date(b[1].lastSyncTime || 0) - new Date(a[1].lastSyncTime || 0);
+			});
+			const list = $("device-list");
+			list.replaceChildren();
+			if (!entries.length) {
+				const empty = document.createElement("p");
+				empty.className = "empty";
+				empty.textContent = filter ? "No devices match that filter." : "No devices have published yet.";
+				list.appendChild(empty);
+				return;
+			}
+			entries.forEach(function (entry) {
+				const key = entry[0];
+				const device = entry[1] || {};
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "device" + (key === state.selected ? " selected" : "");
+				const title = document.createElement("span");
+				title.textContent = (device.group || "—") + " / " + (device.name || key);
+				const meta = document.createElement("small");
+				meta.textContent = "Last data " + formatTime(device.lastSyncTime);
+				button.append(title, meta);
+				const topics = device.dataTopics || [];
+				if (topics.length) {
+					const chips = document.createElement("span");
+					chips.className = "chips";
+					topics.forEach(function (topic) {
+						const chip = document.createElement("span");
+						chip.className = "chip";
+						chip.textContent = topic.name;
+						chips.appendChild(chip);
+					});
+					button.appendChild(chips);
+				}
+				button.addEventListener("click", function () {
+					state.selected = key;
+					renderDevices();
+					renderDetail();
+				});
+				list.appendChild(button);
+			});
+		}
+
+		function renderDetail() {
+			const device = state.devices[state.selected];
+			const renderKey = state.selected + "\n" + JSON.stringify(device || null);
+			if (renderKey === state.detailRenderKey) return;
+			state.detailRenderKey = renderKey;
+			const detail = $("detail");
+			detail.replaceChildren();
+			if (!device) {
+				$("detail-title").textContent = "Latest data";
+				const empty = document.createElement("p");
+				empty.className = "empty";
+				empty.textContent = "Select a device.";
+				detail.appendChild(empty);
+				return;
+			}
+			$("detail-title").textContent = (device.group || "") + " / " + (device.name || state.selected);
+			const latest = device.latestDataByTopic || {};
+			const names = Object.keys(latest);
+			if (!names.length) {
+				const empty = document.createElement("p");
+				empty.className = "empty";
+				empty.textContent = "This device has no stored payload yet.";
+				detail.appendChild(empty);
+				return;
+			}
+			names.sort();
+			names.forEach(function (name) {
+				const block = document.createElement("div");
+				block.className = "topic-block";
+				const heading = document.createElement("h3");
+				const topicMeta = (device.dataTopics || []).find(function (topic) { return topic.name === name; });
+				heading.textContent = name + (topicMeta ? " · " + formatTime(topicMeta.lastSyncTime) : "");
+				const pre = document.createElement("pre");
+				pre.textContent = JSON.stringify(latest[name], null, 2);
+				block.append(heading, pre);
+				detail.appendChild(block);
+			});
+		}
+
+		function renderEvents(rows) {
+			const host = $("events");
+			host.replaceChildren();
+			if (!rows || !rows.length) {
+				const empty = document.createElement("p");
+				empty.className = "empty";
+				empty.textContent = "No stored events in that range.";
+				host.appendChild(empty);
+				return;
+			}
+			const table = document.createElement("table");
+			const head = document.createElement("tr");
+			["Time", "Topic", "QoS", "Payload"].forEach(function (label) {
+				const cell = document.createElement("th");
+				cell.textContent = label;
+				head.appendChild(cell);
+			});
+			const thead = document.createElement("thead");
+			thead.appendChild(head);
+			const tbody = document.createElement("tbody");
+			rows.forEach(function (row) {
+				const tr = document.createElement("tr");
+				[formatTime(row.receivedAt), row.topic, String(row.qos), String(row.payload || "").slice(0, 240)].forEach(function (value) {
+					const cell = document.createElement("td");
+					cell.textContent = value;
+					tr.appendChild(cell);
+				});
+				tbody.appendChild(tr);
+			});
+			table.append(thead, tbody);
+			host.appendChild(table);
+		}
+
+		async function refreshDevices() {
+			const data = await api("/clients");
+			state.devices = data.devices || {};
+			$("client-count").textContent = data.clients == null ? "0" : String(data.clients);
+			$("device-count").textContent = String(Object.keys(state.devices).length);
+			$("updated").textContent = new Date().toLocaleTimeString();
+			if (state.selected && !state.devices[state.selected]) {
+				state.selected = "";
+			}
+			renderDevices();
+			renderDetail();
+		}
+
+		async function loadEvents() {
+			setStatus("replay-status", "Loading stored events…");
+			const query = queryBody();
+			const params = new URLSearchParams();
+			if (query.from) params.set("from", query.from);
+			if (query.to) params.set("to", query.to);
+			if (query.topic) params.set("topic", query.topic);
+			params.set("limit", String(query.limit));
+			const rows = await api("/events?" + params.toString());
+			renderEvents(rows);
+			setStatus("replay-status", rows.length + " stored event" + (rows.length === 1 ? "" : "s") + ".", "ok");
+		}
+
+		async function replay() {
+			const button = $("replay-btn");
+			button.disabled = true;
+			setStatus("replay-status", "Queuing replay…");
+			try {
+				const result = await api("/replay", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(queryBody())
+				});
+				setStatus("replay-status", "Queued " + result.queued + " event" + (result.queued === 1 ? "" : "s") + " for replay.", "ok");
+			} finally {
+				button.disabled = false;
+			}
+		}
+
+		async function publishMessage() {
+			const button = $("publish-btn");
+			button.disabled = true;
+			setStatus("publish-status", "Publishing…");
+			try {
+				const topic = $("publish-topic").value.trim();
+				if (!topic) throw new Error("Topic is required.");
+				await api("/publish/", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ topic: topic, message: $("publish-message").value })
+				});
+				setStatus("publish-status", "Published to " + topic + ".", "ok");
+			} finally {
+				button.disabled = false;
+			}
+		}
+
+		function install() {
+			const now = new Date();
+			const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+			$("from").value = localInputValue(yesterday);
+			$("to").value = localInputValue(now);
+			$("device-filter").addEventListener("input", renderDevices);
+			$("load-btn").addEventListener("click", function () {
+				loadEvents().catch(function (err) { setStatus("replay-status", err.message, "error"); });
+			});
+			$("replay-btn").addEventListener("click", function () {
+				replay().catch(function (err) { setStatus("replay-status", err.message, "error"); });
+			});
+			$("publish-btn").addEventListener("click", function () {
+				publishMessage().catch(function (err) { setStatus("publish-status", err.message, "error"); });
+			});
+			refreshDevices().catch(function (err) {
+				$("device-list").textContent = err.message;
+			});
+			setInterval(function () {
+				refreshDevices().catch(function (err) {
+					$("updated").textContent = err.message;
+				});
+			}, 5000);
+		}
+
+		install();
+	</script>
+</body>
+</html>
