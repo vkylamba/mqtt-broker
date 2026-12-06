@@ -152,7 +152,7 @@ func runEventWriter() {
 
 func Replay(query events.Query) (int, error) {
 	if eventStore == nil {
-		return 0, errors.New("postgres event store is not configured")
+		return 0, errors.New("event store is not configured")
 	}
 	client := mqttClient
 	if client == nil || !client.IsConnected() {
@@ -182,7 +182,7 @@ func publishReplay(client mqtt.Client, rows []events.Event) {
 
 func ListEvents(query events.Query) ([]events.Event, error) {
 	if eventStore == nil {
-		return nil, errors.New("postgres event store is not configured")
+		return nil, errors.New("event store is not configured")
 	}
 	return eventStore.List(query)
 }
@@ -367,9 +367,9 @@ func StartMqtt(finished chan bool, publishQueue chan map[string]string) {
 
 	store, err := events.OpenFromEnv()
 	if errors.Is(err, events.ErrNotConfigured) {
-		log.Println("POSTGRES_HOST is unset; MQTT events will not be stored or replayed")
+		log.Println("no Postgres or Redis event store is configured; MQTT events will not be stored or replayed")
 	} else if err != nil {
-		log.Fatalf("postgres: %v", err)
+		log.Fatalf("event store: %v", err)
 	} else {
 		eventStore = store
 		eventInserts = make(chan events.Event, 1024)

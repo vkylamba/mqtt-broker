@@ -14,7 +14,7 @@ import (
 
 const defaultTable = "mqtt_events"
 
-var ErrNotConfigured = errors.New("postgres is not configured")
+var ErrNotConfigured = errors.New("event store is not configured")
 
 var tableNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -35,16 +35,49 @@ type Query struct {
 	DefaultMax int
 }
 
+type eventBackend interface {
+	Insert(Event) error
+	List(Query) ([]Event, error)
+}
+
 type Store struct {
+	backend eventBackend
+}
+
+type postgresStore struct {
 	db    *sql.DB
 	table string
 }
 
 func OpenFromEnv() (*Store, error) {
-	host := os.Getenv("POSTGRES_HOST")
-	if host == "" {
-		return nil, ErrNotConfigured
+	if os.Getenv("POSTGRES_HOST") != "" {
+		backend, err := openPostgres()
+		if err != nil {
+			return nil, err
+		}
+		return &Store{backend: backend}, nil
 	}
+	if redisConfigured() {
+		backend, err := openRedis()
+		if err != nil {
+			return nil, err
+		}
+		return &Store{backend: backend}, nil
+	}
+	return nil, ErrNotConfigured
+}
+
+func (s *Store) Insert(event Event) error {
+	return s.backend.Insert(event)
+}
+
+func (s *Store) List(query Query) ([]Event, error) {
+	query.Limit = normalizeLimit(query)
+	return s.backend.List(query)
+}
+
+func openPostgres() (*postgresStore, error) {
+	host := os.Getenv("POSTGRES_HOST")
 
 	port := os.Getenv("POSTGRES_PORT")
 	if port == "" {
@@ -95,7 +128,7 @@ func OpenFromEnv() (*Store, error) {
 		return nil, fmt.Errorf("connect: %w", pingErr)
 	}
 
-	store := &Store{db: db, table: table}
+	store := &postgresStore{db: db, table: table}
 	if err := store.ensureSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -103,7 +136,7 @@ func OpenFromEnv() (*Store, error) {
 	return store, nil
 }
 
-func (s *Store) ensureSchema() error {
+func (s *postgresStore) ensureSchema() error {
 	table := quoteIdent(s.table)
 	statements := []string{
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
@@ -125,7 +158,7 @@ func (s *Store) ensureSchema() error {
 	return nil
 }
 
-func (s *Store) Insert(event Event) error {
+func (s *postgresStore) Insert(event Event) error {
 	statement := fmt.Sprintf(
 		`INSERT INTO %s (topic, payload, qos, retained) VALUES ($1, $2, $3, $4)`,
 		quoteIdent(s.table),
@@ -134,7 +167,7 @@ func (s *Store) Insert(event Event) error {
 	return err
 }
 
-func (s *Store) List(query Query) ([]Event, error) {
+func normalizeLimit(query Query) int {
 	limit := query.Limit
 	if limit <= 0 {
 		limit = query.DefaultMax
@@ -145,6 +178,11 @@ func (s *Store) List(query Query) ([]Event, error) {
 	if limit > 10000 {
 		limit = 10000
 	}
+	return limit
+}
+
+func (s *postgresStore) List(query Query) ([]Event, error) {
+	limit := normalizeLimit(query)
 
 	topicRegex := ""
 	if query.Topic != "" {
