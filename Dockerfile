@@ -22,6 +22,7 @@ USER root
 
 COPY --from=gobase /bin/app-server app-server
 COPY ./src/start_services.sh start_services.sh
+COPY ./src/static/ui /opt/emqx/static/ui
 USER emqx
 EXPOSE 1883 8083 8084 8883 18083 4370 5369
 

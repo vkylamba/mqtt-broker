@@ -6,6 +6,7 @@ import (
 	"mqttserver/mqtt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -126,6 +127,35 @@ func replayEvents(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"queued": queued})
 }
 
+func dashboardFile() string {
+	candidates := []string{
+		"/app/static/ui/index.html",
+		"/opt/emqx/static/ui/index.html",
+		"static/ui/index.html",
+		"src/static/ui/index.html",
+		"../static/ui/index.html",
+	}
+	if executable, err := os.Executable(); err == nil {
+		candidates = append([]string{filepath.Join(filepath.Dir(executable), "static/ui/index.html")}, candidates...)
+	}
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func dashboard(c *gin.Context) {
+	path := dashboardFile()
+	if path == "" {
+		c.String(http.StatusNotFound, "dashboard file not found")
+		return
+	}
+	c.File(path)
+}
+
 func StartServer(finished chan bool, publishQueue chan map[string]string) {
 	readEnvs()
 	router := gin.Default()
@@ -134,11 +164,11 @@ func StartServer(finished chan bool, publishQueue chan map[string]string) {
 		BASIC_AUTH_USER: BASIC_AUTH_PASSWORD,
 	}))
 
+	authorized.GET("/", dashboard)
 	authorized.GET("/clients", getClients)
 	authorized.POST("/publish/", publishMqtt(publishQueue))
 	authorized.GET("/events", listEvents)
 	authorized.POST("/replay", replayEvents)
-	authorized.StaticFile("/", "./static/ui/index.html")
 
 	router.Run(fmt.Sprintf("%v:%v", API_HOST, API_PORT))
 	finished <- true
